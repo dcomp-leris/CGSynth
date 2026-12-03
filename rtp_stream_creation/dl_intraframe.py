@@ -1,5 +1,6 @@
 """
 Intra-frame downlink spacing from real frames ("frame templates").
+FIX F12 (see rtp_video_packetizer.py fix log).
 
 Why: in the real captures a video frame arrives as a few trains of
 back-to-back packets (gaps < 1 us, capture-side batching) separated by gaps of

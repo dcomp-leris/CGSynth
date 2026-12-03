@@ -30,6 +30,52 @@ Timing pipeline
      <pcap>.truth.csv (per packet) and <pcap>.per_second.csv (1-s stacking:
      Mbps, pkts, frames, delay, drops).
 
+FIX LOG (2026-12-03, branch alireza; grep "FIX F" to find each spot in the code)
+  Bugs in the previous packetizer (main, before this change):
+  F1  PCAP time was set only for SPS/PPS; video and command packets kept
+      Scapy's creation wall-clock time. Effect: PCAP timing = script speed,
+      1-s throughput meaningless (one stored PCAP spanned ~56 years).
+      Fix: every packet gets pkt.time = epoch + capture time (write_outputs).
+  F2  Commands did `timestamp += int(ipi * 90000)` on a variable that held
+      seconds for video: seconds and RTP ticks mixed. Fix: send times in
+      seconds everywhere; RTP ts derived once (90 kHz) per stream.
+  F3  RTP timestamp stayed 0 for every frame, so frames could not be told
+      apart by RTP ts. Fix: RTP ts = frame send time * 90000 (build_dl_schedule).
+  F4  UL commands shared the video SSRC and sequence counter, leaving a hole
+      in the video seq for each command (looks like loss). Fix: commands use
+      their own SSRC (COMMAND_SSRC), PT 97, seq space and ports (finalize_ul).
+  F5  One IPI list was cycled for DL and UL; all_packets.txt mixed CG and
+      "Other" rows (/1e5, unclear units) and restarted for every run.
+      Fix: load_ipi_values auto-detects FlowSync CSV (s) vs legacy file and
+      drops non-CG rows; DL IPIs are only used inside frames (ipi mode).
+  F6  bandwidth_limit only picked folders/names; no network was applied.
+      Fix: --profile -> netem_timeline (bottleneck, delay, jitter, queue drop),
+      calibrated to the real CGReplay runs (network_profiles.yaml).
+  F7  Packets were spaced only by per-packet IPIs, nothing anchored them to
+      frames: fps came from the IPI sum and drifted. Fix: frame clock
+      (frame_start_times), packets spaced inside their frame.
+  F8  Packets were written in generation order. Fix: sorted by capture time.
+  Further fixes / changes:
+  F9  The encoder emitted no access unit delimiters on some versions, so the
+      AUD-based frame split could put the whole video in one "frame".
+      Fix: aud=1 for x264/x265 (encode_images_to_video).
+  F10 Sync file path pointed to player/syncs and Kombat was hard-coded.
+      Fix: CGReplay/player/syncs/sync_<game>.txt chosen by game (default_sync_file).
+  F11 UL timing: a learned UL IPI model fails because the UL is a set of
+      independent clocked classes, barely coupled to DL. Fix: rule-based UL
+      fitted on the real traces (ul_rules.py), commands sent after the frame
+      reaches the gamer + real DL->UL phase; default 'extra' mode = no added
+      command latency.
+  F12 GRU DL IPIs (~20 ns for 96% of Kombat values) copy capture batching but
+      cannot place the gaps between packet trains inside a frame.
+      Fix: --intra-frame-model template (shape of real frames, dl_intraframe.py).
+  F13 Frame pacing: the real CGReplay replays run at ~16-21 fps, not 30, so
+      inter-frame gaps did not match. Fix: --frame-clock profile draws frame
+      intervals from the real replay's RTP clock (IFG WD 28 -> ~10 ms).
+  F14 Packet size: default RTP payload 1200 B (profile max_payload_size,
+      network_profiles.yaml); the real replays' 1388 B is kept as info.
+  F15 Background UDP payloads could parse as RTP v2/PT 96 and confuse
+      rtp_video_extractor.py. Fix: top two bits cleared (ul_rules._payload).
 Default run (no --game/--img-dir): every game x bandwidth, frames from
 acm_tomm_experiments/reference_vs_synth/<game>/<bw>_<game>/received_frames,
 profile <game>_<bw>, output result_pcaps/<game>_<bw>_rtp_stream.pcap.
@@ -60,6 +106,7 @@ MAX_PAYLOAD_SIZE_LIMIT = 1400
 RTP_CLOCK_RATE = 90000  # Hz
 
 VIDEO_SSRC = 0x00003039    # 12345 (as before)
+# FIX F4: uplink commands get their own SSRC (before: shared the video SSRC 12345)
 COMMAND_SSRC = 0x0000D431  # 54321, separate stream for uplink commands
 VIDEO_PT = 96
 COMMAND_PT = 97
@@ -83,6 +130,7 @@ def log(msg):
 # Inputs
 # --------------------------------------------------------------------------
 
+# FIX F10: sync file chosen by game under CGReplay/player/syncs (before: wrong path, Kombat only)
 def default_sync_file(game):
     return REPO_ROOT / "CGReplay" / "player" / "syncs" / f"sync_{game.lower()}.txt"
 
@@ -108,6 +156,7 @@ def read_commands(sync_file):
     return commands
 
 
+# FIX F5: auto-detect FlowSync CSV (seconds) vs legacy all_packets.txt (x1e-5, CG rows only)
 def load_ipi_values(ipi_file, ipi_scale=None, keep_other=False):
     """
     DL IPIs in seconds. FlowSync generated CSV (header 'IPI', seconds) or
@@ -192,6 +241,7 @@ def encode_images_to_video(img_dir, codec=DEFAULT_CODEC, fps=30, target_bitrate=
                "-b:v", target_bitrate, "-maxrate", target_bitrate, "-bufsize", "2M",
                "-g", "60", "-keyint_min", "60", "-sc_threshold", "40",
                "-bf", "0", "-refs", "1"]
+# FIX F9: emit access unit delimiters so every picture becomes its own frame below
         cmd += (["-level", "4.1", "-x264-params", "aud=1"] if codec == "h264"
                 else ["-x265-params", "aud=1"])
         cmd += ["-f", "h264" if codec == "h264" else "hevc", encoded]
@@ -273,14 +323,31 @@ def _ipi_offsets(n, ipi_cycler, frame_interval, burst_fraction):
     return offs
 
 
-def build_dl_schedule(params, frames, fps, max_payload_size, codec, game, intra_model,
+# FIX F7 + F13: frames anchored to a frame clock (fixed 1/fps or the real replay pacing)
+def frame_start_times(n_frames, fps, clock_q_ms, rng):
+    """
+    Sender time of each frame. Fixed clock: i/fps. Profile clock: cumulative
+    intervals drawn from the real replay's frame-interval quantiles.
+    """
+    if not clock_q_ms:
+        return [i / fps for i in range(n_frames)]
+    out, t = [], 0.0
+    for _ in range(n_frames):
+        out.append(t)
+        t += max(ul_rules.sample_q(clock_q_ms, rng), 1.0) / 1e3
+    return out
+
+
+def build_dl_schedule(params, frames, starts, max_payload_size, codec, game, intra_model,
                       ipis, bank, burst_fraction, sender_link_mbps, rng):
-    frame_interval = 1.0 / fps
     ipi_cycler = itertools.cycle(ipis) if ipis else None
     records, seq = [], 0
+    mean_iv = (starts[-1] - starts[0]) / (len(starts) - 1) if len(starts) > 1 else 1 / 30
     for fi, nalus in enumerate(frames, start=1):
-        start = (fi - 1) * frame_interval
-        rtp_ts = ((fi - 1) * RTP_CLOCK_RATE // fps) & 0xFFFFFFFF
+        start = starts[fi - 1]
+        frame_interval = (starts[fi] - start) if fi < len(starts) else mean_iv
+# FIX F3: RTP ts advances with the frame send time (before: always 0)
+        rtp_ts = int(round(start * RTP_CLOCK_RATE)) & 0xFFFFFFFF
         payloads = [[p, 0] for nalu in nalus for p in fragment_nalu(nalu, max_payload_size, codec)]
         if payloads:
             payloads[-1][1] = 1
@@ -289,6 +356,7 @@ def build_dl_schedule(params, frames, fps, max_payload_size, codec, game, intra_
 
         n = len(payloads)
         if intra_model == "template":
+# FIX F12: intra-frame spacing from real frames of the same game
             offs = bank.offsets(game, n, rng)
             if offs and offs[-1] > burst_fraction * frame_interval:
                 k = burst_fraction * frame_interval / offs[-1]
@@ -331,6 +399,7 @@ def placeholder_ul(dl_records, commands, fps, rng, net):
     return recs, dict(commands=len(recs))
 
 
+# FIX F4 + F2: command seq numbers in their own space; RTP ts from seconds, no unit mixing
 def finalize_ul(ul_records):
     """Command RTP fields (own SSRC, seq in time order) and wire lengths."""
     k = 0
@@ -353,6 +422,7 @@ def write_outputs(records, output_pcap, epoch0, net, capture_point="gamer"):
         r["capture_t"] = nt.capture_time(r, capture_point)
         if r["capture_t"] is not None:
             seen.append(r)
+# FIX F8: write packets in capture-time order (DL and UL interleaved)
     seen.sort(key=lambda r: (r["capture_t"], r["direction"] != "DL"))
 
     packets = []
@@ -372,6 +442,7 @@ def write_outputs(records, output_pcap, epoch0, net, capture_point="gamer"):
         else:
             body = Raw(load=r["payload"])
         pkt = l2 / l3 / l4 / body
+# FIX F1: every packet gets its PCAP time (before: only SPS/PPS; others had wall-clock time)
         pkt.time = epoch0 + r["capture_t"]
         packets.append(pkt)
 
@@ -406,14 +477,15 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
                        server_cmd_port=5006, user_cmd_port=5006,
                        server_mac="00:11:22:33:44:55", user_mac="66:77:88:99:aa:bb",
                        img_dir=None, ipi_file=None, ipi_scale=None, keep_other=False,
-                       max_payload_size=1200, fps=None, target_bitrate=None,
-                       game="Fortnite", bandwidth_limit=None, sync_file=None,
+                       max_payload_size=None, fps=None, target_bitrate=None,
+                       frame_clock="profile", game="Fortnite", bandwidth_limit=None, sync_file=None,
                        include_commands=True, profile=None, profile_file=None,
                        capture_point="gamer", intra_frame_model="template",
                        burst_fraction=0.5, sender_link_mbps=1000.0,
-                       ul_model="rules", ul_background=True, ul_command_mode="carry",
+                       ul_model="rules", ul_background=True, ul_command_mode="extra",
                        ul_max_wait_ms=None,
-                       epoch0=0.0, seed=1, output_pcap=None):
+                       epoch0=0.0, seed=1, output_pcap=None, output_dir=None,
+                       impair_conditions=None, impair_seeds=1):
     """
     One PCAP. With bandwidth_limit (e.g. '4Mbit') and no explicit paths, uses
     the main-branch layout: frames from reference_vs_synth/<game>/<bw>_<game>/
@@ -423,7 +495,8 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
     if bandwidth_limit:
         folder = f"{bandwidth_limit}_{game}"
         img_dir = img_dir or (REPO_ROOT / "acm_tomm_experiments" / "reference_vs_synth" / game / folder / "received_frames")
-        output_pcap = output_pcap or (BASE_PATH / "result_pcaps" / f"{game}_{bandwidth_limit}_rtp_stream.pcap")
+        output_pcap = output_pcap or (Path(output_dir or BASE_PATH / "result_pcaps")
+                                      / f"{game}_{bandwidth_limit}_rtp_stream.pcap")
         if profile is None:
             profile = f"{game}_{bandwidth_limit}"
     img_dir = Path(img_dir) if img_dir else None
@@ -437,13 +510,24 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
         print(f"Profile {prof.name}: {prof.bandwidth_mbps:g} Mbit/s, fixed delay {prof.fixed_delay_ms:g} ms")
         if target_bitrate is None and prof.encoder_bitrate_kbps:
             target_bitrate = f"{int(prof.encoder_bitrate_kbps)}k"
-        if fps is None and prof.fps:
-            fps = int(prof.fps)
+    clock_q = None
+    if prof and frame_clock == "profile" and prof.frame_interval_q_ms:
+        clock_q = prof.frame_interval_q_ms
+        if fps is None and prof.mean_fps:
+            fps = max(1, int(round(prof.mean_fps)))  # encoder rate = real replay rate
+    elif prof and fps is None and prof.fps:
+        fps = int(prof.fps)
+    # Packet size: --max-payload-size > profile max_payload_size (YAML default 1200 B) > 1200 B
+# FIX F14: default packet size from the YAML profile (max_payload_size: 1200 B)
+    if max_payload_size is None and prof and prof.max_payload_size:
+        max_payload_size = int(prof.max_payload_size)
     fps = fps or 30
+    max_payload_size = min(max_payload_size or 1200, MAX_PAYLOAD_SIZE_LIMIT)
     target_bitrate = target_bitrate or "5000k"
     output_pcap = Path(output_pcap) if output_pcap else Path(
         f"rtp_stream_{codec}_{game}{'_' + prof.name if prof else ''}.pcap")
-    print(f"Encoder {target_bitrate} at {fps} fps -> {output_pcap}")
+    print(f"Encoder {target_bitrate} at {fps} fps, RTP payload <= {max_payload_size} B, frame clock "
+          f"{'real replay (profile)' if clock_q else 'fixed 1/fps'} -> {output_pcap}")
 
     bank = None
     if intra_frame_model == "template":
@@ -461,10 +545,13 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
         return False
 
     # 1-2. DL schedule and network
-    dl = build_dl_schedule(params, frames, fps, max_payload_size, codec, game, intra_frame_model,
+    starts = frame_start_times(len(frames), fps, clock_q, rng)
+    dl = build_dl_schedule(params, frames, starts, max_payload_size, codec, game, intra_frame_model,
                            ipis, bank, burst_fraction, sender_link_mbps, rng)
+    fps_eff = (len(starts) - 1) / (starts[-1] - starts[0]) if len(starts) > 1 else fps
     stats = None
     if prof:
+# FIX F6: the profile is actually applied (bottleneck, delay, jitter, queue drops)
         stats = nt.apply_network(dl, prof, seed=seed)
     else:
         for r in dl:
@@ -480,11 +567,12 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
     if ul_model == "rules" and rules is None:
         print(f"No UL rules for {game}; using the placeholder UL model")
     if rules:
-        ul, ul_info = ul_rules.generate_ul(rules, dl, commands, fps, rng, net,
+# FIX F11: rule-based UL scheduled after the DL arrivals (causal DL->UL relation)
+        ul, ul_info = ul_rules.generate_ul(rules, dl, commands, fps_eff, rng, net,
                                            background=ul_background, command_mode=ul_command_mode,
                                            max_wait_s=None if ul_max_wait_ms is None else ul_max_wait_ms / 1e3)
     else:
-        ul, ul_info = placeholder_ul(dl, commands, fps, rng, net)
+        ul, ul_info = placeholder_ul(dl, commands, fps_eff, rng, net)
     finalize_ul(ul)
     ul_drops = 0
     if prof:
@@ -509,6 +597,17 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
           + (f" ({ul_info.get('standalone_commands', 0)} standalone, rest on input ticks; "
              f"mean wait {wait:.1f} ms)" if wait is not None else "") + (f"; background {ul_cls}" if ul_cls else "")
           + (f"; UL drops {ul_drops}" if ul_drops else ""))
+    # Optional impaired copies (same tool as for the real replays: impair_pcap.py)
+    for cond in impair_conditions or []:
+        from compare_pcaps import parse_condition
+        from impair_pcap import impair_file
+        _, loss, jit = parse_condition(cond)
+        for sd in range(1, impair_seeds + 1):
+            out = output_pcap.with_name(f"{output_pcap.stem}_{cond.replace(':', '')}_seed{sd}.pcap")
+            st_ = impair_file(output_pcap, out, loss_pct=loss, jitter_ms=jit, seed=sd)
+            print(f"  impaired copy {out.name}: lost {st_['lost_total']} pkts, "
+                  f"incomplete frames {st_['incomplete_pct']:.2f}%")
+
     mb = [r["dl_mbps"] for r in rows]
     if mb:
         print(f"  DL Mbps per second: min {min(mb):.2f} / mean {sum(mb) / len(mb):.2f} / max {max(mb):.2f} "
@@ -525,6 +624,7 @@ def main():
     p.add_argument("--bandwidths", nargs="+", choices=BANDWIDTHS, help="Bandwidths for the batch run")
     p.add_argument("--img-dir", help="PNG frames (single run)")
     p.add_argument("--output", help="Output PCAP (single run)")
+    p.add_argument("--output-dir", help="Output folder for the batch run (default: result_pcaps/)")
     p.add_argument("--sync-file", help="Override the commands sync file")
     p.add_argument("--no-commands", action="store_true")
     p.add_argument("--server-ip", default="192.168.0.10")
@@ -535,7 +635,11 @@ def main():
     p.add_argument("--user-cmd-port", type=int, default=5006)
     p.add_argument("--server-mac", default="00:11:22:33:44:55")
     p.add_argument("--user-mac", default="66:77:88:99:aa:bb")
-    p.add_argument("--max-payload-size", type=int, default=1200)
+    p.add_argument("--max-payload-size", type=int,
+                   help="Max RTP payload in bytes (default: profile's max_payload_size, 1200; "
+                        "the real CGReplay replays used 1388)")
+    p.add_argument("--frame-clock", choices=["profile", "fixed"], default="profile",
+                   help="profile (default): frame pacing of the real CGReplay replay; fixed: 1/fps")
     p.add_argument("--fps", type=int, help="Default: profile's, else 30")
     p.add_argument("--bitrate", help="Encoder bitrate, e.g. 3000k (default: profile's, else 5000k)")
     p.add_argument("--profile", help="Network profile (network_profiles.yaml) or 'none'. "
@@ -551,14 +655,18 @@ def main():
     p.add_argument("--sender-link-mbps", type=float, default=1000.0,
                    help="Sender NIC rate for the minimum gap; 0 disables")
     p.add_argument("--ul-model", choices=["rules", "placeholder"], default="rules")
-    p.add_argument("--ul-command-mode", choices=["carry", "extra"], default="carry",
-                   help="carry: commands ride the next input-clock tick (default); "
-                        "extra: standalone packets on top of the background")
+    p.add_argument("--ul-command-mode", choices=["extra", "carry"], default="extra",
+                   help="extra (default): commands sent exactly at their rule time, no added "
+                        "latency, on top of the background UL; carry: commands ride the next "
+                        "input-clock tick (keeps the real input rate, adds a short wait)")
     p.add_argument("--ul-max-wait-ms", type=float,
                    help="carry mode: max wait for a free input tick before a command goes "
                         "standalone (default: one frame interval)")
     p.add_argument("--no-ul-background", action="store_true",
                    help="Only command packets in the UL (no input/heartbeat/RTCP/STUN)")
+    p.add_argument("--impair", nargs="+", metavar="COND",
+                   help="Also write impaired copies, e.g. --impair loss:1 jitter:5 loss:2:jitter:10")
+    p.add_argument("--impair-seeds", type=int, default=1, help="Copies per condition (seeds 1..N)")
     p.add_argument("--epoch", type=float, default=0.0)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--verbose", action="store_true")
@@ -570,8 +678,6 @@ def main():
             print(f"{name:16s} {pr.bandwidth_mbps:5g} Mbit/s  enc {pr.encoder_bitrate_kbps} kbps  "
                   f"delay mean {pr.target_mean_delay_ms} ms")
         return
-    if a.max_payload_size > MAX_PAYLOAD_SIZE_LIMIT:
-        a.max_payload_size = MAX_PAYLOAD_SIZE_LIMIT
 
     common = dict(codec=a.codec, server_ip=a.server_ip, user_ip=a.user_ip,
                   server_port=a.server_port, user_port=a.user_port,
@@ -579,12 +685,14 @@ def main():
                   server_mac=a.server_mac, user_mac=a.user_mac, ipi_file=a.ipi_file,
                   ipi_scale=a.ipi_scale, keep_other=a.keep_other,
                   max_payload_size=a.max_payload_size, fps=a.fps, target_bitrate=a.bitrate,
+                  frame_clock=a.frame_clock,
                   sync_file=a.sync_file, include_commands=not a.no_commands,
                   profile_file=a.profile_file, capture_point=a.capture_point,
                   intra_frame_model=a.intra_frame_model, burst_fraction=a.burst_fraction,
                   sender_link_mbps=a.sender_link_mbps, ul_model=a.ul_model,
                   ul_background=not a.no_ul_background, ul_command_mode=a.ul_command_mode,
-                  ul_max_wait_ms=a.ul_max_wait_ms, epoch0=a.epoch, seed=a.seed)
+                  ul_max_wait_ms=a.ul_max_wait_ms, impair_conditions=a.impair,
+                  impair_seeds=a.impair_seeds, epoch0=a.epoch, seed=a.seed)
 
     if a.game or a.img_dir:
         ok = create_rtp_packets(game=a.game or "Fortnite", img_dir=a.img_dir, output_pcap=a.output,
@@ -596,7 +704,8 @@ def main():
         for bw in (a.bandwidths or BANDWIDTHS):
             print(f"\n=== {game} {bw} ===")
             try:
-                if not create_rtp_packets(game=game, bandwidth_limit=bw, profile=a.profile, **common):
+                if not create_rtp_packets(game=game, bandwidth_limit=bw, profile=a.profile,
+                                          output_dir=a.output_dir, **common):
                     failed.append(f"{game}_{bw}")
             except KeyboardInterrupt:
                 sys.exit(1)

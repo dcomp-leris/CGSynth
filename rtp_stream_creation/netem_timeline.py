@@ -1,5 +1,7 @@
 """
 Network-condition timeline for CGSynth (items 3-1 .. 3-4 of the fix plan).
+FIX F6 (see rtp_video_packetizer.py fix log): before, bandwidth_limit only chose
+folders and file names; no delay, jitter or rate was applied to the PCAP.
 
 Takes the sender-side packet schedule (send time + wire length per packet) and
 turns it into arrival times under a network profile:
@@ -53,7 +55,11 @@ class NetworkProfile:
     jitter_tau_ms: float = 10.0           # jitter correlation time
     queue_limit_ms: float = 200.0         # bottleneck buffer, in ms of queueing
     encoder_bitrate_kbps: float = None    # suggested encoder bitrate for this profile
-    fps: int = None                       # suggested frame rate
+    fps: int = None                       # nominal frame rate (CGReplay config)
+    mean_fps: float = None                # real replay frame rate (from its RTP clock)
+    rtp_max_payload: int = None           # largest RTP payload in the real replay (info only)
+    max_payload_size: int = 1200          # RTP payload size used by the packetizer (bytes)
+    frame_interval_q_ms: list = None      # real replay frame intervals (quantiles)
     source: str = ""                      # where the numbers came from
 
     def ul_rate(self):

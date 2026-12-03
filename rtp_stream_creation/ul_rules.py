@@ -1,6 +1,7 @@
 """
 Rule-based uplink (UL) model for CGSynth (item 1 of the fix plan).
 
+FIX F11 (see rtp_video_packetizer.py fix log).
 Why rules and not a learned IPI model: in the real traces the UL is not a
 stream. It is a few independent clocked processes (input channel, heartbeat,
 RTCP, STUN), and the gap from the last DL frame to a UL packet is close to
@@ -23,14 +24,14 @@ Rules (generate), per game:
      (UL time - last DL frame end) / (next frame end - last frame end) of the
      input class. This is the DL->UL relation, kept causal (after the gamer
      sees the frame).
-  R3 command_mode 'carry' (default): the input channel is a clock, so a
+  R3 command_mode 'extra' (default; command latency first): commands are
+     standalone packets at their R2 time, on top of the unchanged background.
+     command_mode 'carry': the input channel is a clock, so a
      command rides on the first input-class tick at or after its R2 time (the
      tick becomes the command packet; at most one command per tick). If no
      free tick comes within max_wait (default one frame interval), the command
      goes standalone at its R2 time, so command latency stays bounded.
      Input-class rate and periodicity stay as in the real trace.
-     command_mode 'extra': commands are standalone packets at their R2 time,
-     added on top of the unchanged background classes.
 
     python3 ul_rules.py fit --flowsync-dir <FlowSync> [--out ul_rules.yaml]
 """
@@ -48,6 +49,8 @@ RULES_FILE = Path(__file__).resolve().parent / "ul_rules.yaml"
 GAMES = ("Forza", "Kombat", "Fortnite")
 L2L4_BYTES = 14 + 20 + 8  # Ethernet + IPv4 + UDP
 # Quantile probabilities: 1% steps, denser in the tail so rare long gaps
+# (a uniform 101-point grid interpolated up to one 3.3 s idle gap made the
+# synthetic DTLS input class run at 40% of the real rate)
 # (e.g. one 3.3 s idle period) do not inflate the mean IPI when interpolating.
 PROBS = [i / 100 for i in range(100)] + [0.995, 0.999, 0.9999, 1.0]
 MIN_SHARE = 0.003
@@ -144,7 +147,8 @@ def fit_game(flowsync_dir, game):
             continue
         g = u - frame_end[k]
         gaps_ms.append(g * 1e3)
-        # position inside this frame's actual interval (frame rates vary)
+        # position inside this frame's actual interval (frame rates vary; normalising
+        # by the median interval clipped 18% of Kombat phases at 1.0)
         phase.append(g / max(frame_end[k + 1] - frame_end[k], 1e-6))
 
     return dict(
@@ -198,7 +202,7 @@ def _payload(proto, n, rng, seqno):
             + body[:n % 4]
     if proto == "STUN" and n >= 20:
         return (1).to_bytes(2, "big") + (n - 20).to_bytes(2, "big") + (0x2112A442).to_bytes(4, "big") + body[8:]
-    # Opaque UDP: clear the top two bits so it never parses as RTP v2
+    # FIX F15: opaque UDP: clear the top two bits so it never parses as RTP v2
     # (keeps RTP-only tools such as rtp_video_extractor.py from picking it up)
     return bytes([body[0] & 0x3F]) + body[1:]
 
@@ -221,7 +225,7 @@ def _command_rec(t, cmd, f, net):
 
 
 def generate_ul(rules_game, dl_records, commands, fps, rng, net, background=True,
-                command_mode="carry", max_wait_s=None):
+                command_mode="extra", max_wait_s=None):
     """
     Build UL records.
       dl_records: DL records with 'arrival' (or 't'), 'frame_id', 'dropped'
