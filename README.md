@@ -2,7 +2,10 @@
 
 **Note:** This work has been published in *ACM Transactions on Multimedia Computing, Communications, and Applications (TOMM)*. If you use this repository, please cite:
 
-Alireza Shirmarz, Ariel Góes de Castro, Victor Hugo Schneider Lopes, Fábio Luciano Verdi, Simone Ferlin, Christian Esteve Rothenberg, and Marcelo Caggiani Luizelli. 2026. QoE Comparison from Real to Synthetic: Cloud Gaming Traffic Generation and QoE Modeling. ACM Trans. Multimedia Comput. Commun. Appl. Just Accepted (October 2026). https://doi.org/10.1145/3860633
+    Alireza Shirmarz, Ariel Góes de Castro, Victor Hugo Schneider Lopes, Fábio Luciano Verdi, Simone Ferlin, 
+    Christian Esteve Rothenberg, and Marcelo Caggiani Luizelli. 2026. QoE Comparison from Real to Synthetic: 
+    Cloud Gaming Traffic Generation and QoE Modeling. ACM Trans. Multimedia Comput. Commun. Appl. 
+    Just Accepted (October 2026). https://doi.org/10.1145/3860633
 
 
 <!--[![Conference](https://img.shields.io/badge/submitted-Netsoft2025-blue)](https://netsoft2025.ieee-netsoft.org/)-->
