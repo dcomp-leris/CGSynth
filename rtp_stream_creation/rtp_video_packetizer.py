@@ -21,8 +21,13 @@ FU-A fragmentation) is unchanged in spirit; this version fixes the timing:
   * packets are sorted by time before writing, and a ground-truth CSV is
     written next to the PCAP.
 
-Network conditions (delay, jitter, bottleneck) are NOT applied here yet: the
-PCAP timestamps are sender-side times. That is the next step (netem timeline).
+Network conditions: with --profile <name> (see network_profiles.yaml) the
+schedule goes through netem_timeline.py (bottleneck FIFO + queue limit, fixed +
+distributed delay, correlated jitter, no reordering). PCAP times are then the
+times seen at --capture-point (gamer: DL at arrival, UL at send; like the real
+traces). Dropped packets are left out of the PCAP (RTP seq gaps). A per-second
+CSV (Mbps, pkts, frames, delay, drops) is written next to the PCAP.
+Without --profile, PCAP times are sender-side times (no network).
 """
 
 from pathlib import Path
@@ -41,6 +46,9 @@ from collections import defaultdict
 from scapy.all import Ether, IP, UDP, Raw, wrpcap
 from scapy.layers.rtp import RTP
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netem_timeline as nt  # noqa: E402
+
 DEFAULT_CODEC = "h264"
 MAX_PAYLOAD_SIZE_LIMIT = 1400
 RTP_CLOCK_RATE = 90000  # Hz
@@ -49,6 +57,7 @@ VIDEO_SSRC = 0x00003039   # 12345, kept from the previous version
 COMMAND_SSRC = 0x0000D431  # 54321, separate stream for uplink commands
 VIDEO_PT = 96
 COMMAND_PT = 97
+HEADER_BYTES = 14 + 20 + 8 + 12  # Ethernet + IPv4 + UDP + RTP
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GAMES = ("Kombat", "Fortnite", "Forza")
@@ -369,7 +378,8 @@ def build_schedule(param_sets, frames, commands, ipis, fps, max_payload_size,
         for (payload, marker), off in zip(payloads, offsets):
             records.append(dict(direction="DL", t=frame_start + off, ssrc=VIDEO_SSRC,
                                 pt=VIDEO_PT, seq=video_seq % 65536, rtp_ts=rtp_ts,
-                                marker=marker, payload=payload, frame_id=frame_index))
+                                marker=marker, payload=payload, frame_id=frame_index,
+                                wire_len=HEADER_BYTES + len(payload)))
             video_seq += 1
         log(f"Frame {frame_index}/{len(frames)}: {len(payloads)} pkts")
 
@@ -382,7 +392,8 @@ def build_schedule(param_sets, frames, commands, ipis, fps, max_payload_size,
                                 pt=COMMAND_PT, seq=0,
                                 rtp_ts=int(t_cmd * RTP_CLOCK_RATE) & 0xFFFFFFFF,
                                 marker=1, payload=command.encode(),
-                                frame_id=frame_index))
+                                frame_id=frame_index,
+                                wire_len=HEADER_BYTES + len(command.encode())))
 
     # Command seq numbers follow time order (they were drawn per frame)
     for rec in sorted((r for r in records if r["direction"] == "UL"), key=lambda r: r["t"]):
@@ -397,10 +408,21 @@ def build_schedule(param_sets, frames, commands, ipis, fps, max_payload_size,
 # Output
 # --------------------------------------------------------------------------
 
-def write_outputs(records, output_pcap, epoch0, net):
-    """Build Scapy packets with PCAP time = epoch0 + t; write PCAP + truth CSV."""
-    packets = []
+def write_outputs(records, output_pcap, epoch0, net, capture_point="gamer"):
+    """
+    Build Scapy packets with PCAP time = epoch0 + capture time, sorted by that
+    time; dropped packets are left out. Write PCAP + ground-truth CSV.
+    """
+    seen = []
     for r in records:
+        ct = nt.capture_time(r, capture_point)
+        r["capture_t"] = ct
+        if ct is not None:
+            seen.append(r)
+    seen.sort(key=lambda r: (r["capture_t"], r["direction"] != "DL"))
+
+    packets = []
+    for r in seen:
         if r["direction"] == "DL":
             l2 = Ether(src=net["server_mac"], dst=net["user_mac"])
             l3 = IP(src=net["server_ip"], dst=net["user_ip"])
@@ -413,38 +435,29 @@ def write_outputs(records, output_pcap, epoch0, net):
                   payload_type=r["pt"], sequence=r["seq"], timestamp=r["rtp_ts"],
                   sourcesync=r["ssrc"]) / Raw(load=r["payload"])
         pkt = l2 / l3 / l4 / rtp
-        pkt.time = epoch0 + r["t"]
-        r["wire_len"] = len(pkt)
+        pkt.time = epoch0 + r["capture_t"]
         packets.append(pkt)
 
     output_pcap = Path(output_pcap)
     output_pcap.parent.mkdir(parents=True, exist_ok=True)
-    print(f"Writing {len(packets)} packets to {output_pcap}")
+    print(f"Writing {len(packets)} packets to {output_pcap} (capture point: {capture_point})")
     wrpcap(str(output_pcap), packets, nano=True)
 
     truth = output_pcap.with_suffix(".truth.csv")
+    fmt = lambda v: "" if v is None else f"{v:.9f}"
     with open(truth, "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["pcap_time", "t_rel", "direction", "ssrc", "pt", "seq",
-                    "rtp_ts", "marker", "frame_id", "wire_len"])
-        for r in records:
-            w.writerow([f"{epoch0 + r['t']:.9f}", f"{r['t']:.9f}", r["direction"],
-                        r["ssrc"], r["pt"], r["seq"], r["rtp_ts"], r["marker"],
-                        r["frame_id"], r["wire_len"]])
+        w.writerow(["direction", "ssrc", "pt", "seq", "rtp_ts", "marker", "frame_id",
+                    "wire_len", "send_t", "depart_t", "arrival_t", "queue_delay",
+                    "dropped", "pcap_time"])
+        for r in sorted(records, key=lambda r: r["t"]):
+            w.writerow([r["direction"], r["ssrc"], r["pt"], r["seq"], r["rtp_ts"],
+                        r["marker"], r["frame_id"], r["wire_len"], fmt(r["t"]),
+                        fmt(r.get("depart")), fmt(r.get("arrival")),
+                        fmt(r.get("queue_delay")), int(bool(r.get("dropped"))),
+                        "" if r["capture_t"] is None else f"{epoch0 + r['capture_t']:.9f}"])
     print(f"Ground truth written to {truth}")
     return output_pcap
-
-
-def throughput_summary(records, window=1.0):
-    """Per-window Mbps by direction (for a quick sanity print)."""
-    bins = defaultdict(lambda: [0, 0])
-    for r in records:
-        bins[int(r["t"] // window)][0 if r["direction"] == "DL" else 1] += r["wire_len"]
-    rows = []
-    for w in sorted(bins):
-        dl, ul = bins[w]
-        rows.append((w, dl * 8 / window / 1e6, ul * 8 / window / 1e3))
-    return rows
 
 
 def create_rtp_packets(codec=DEFAULT_CODEC,
@@ -453,13 +466,27 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
                        server_cmd_port=5006, user_cmd_port=5006,
                        server_mac="00:11:22:33:44:55", user_mac="66:77:88:99:aa:bb",
                        img_dir=None, ipi_file=None, ipi_scale=None, keep_other=False,
-                       max_payload_size=1200, fps=30, target_bitrate="5M",
+                       max_payload_size=1200, fps=None, target_bitrate=None,
                        game="Kombat", sync_file=None, include_commands=True,
-                       burst_fraction=0.5, epoch0=0.0, seed=1, output_pcap=None):
+                       burst_fraction=0.5, epoch0=0.0, seed=1, output_pcap=None,
+                       profile=None, profile_file=None, capture_point="gamer"):
     img_dir = Path(img_dir) if img_dir else (
         REPO_ROOT / "frame_gen" / "rescaling" / "downscaled_original_frames_from_1920_1080_to_1280_720")
     ipi_file = Path(ipi_file) if ipi_file else REPO_ROOT / "rtp_stream_creation" / "all_packets.txt"
-    output_pcap = Path(output_pcap) if output_pcap else Path(f"rtp_stream_{codec}_{game}.pcap")
+    prof = None
+    if profile:
+        prof = nt.get_profile(profile, profile_file or nt.PROFILES_FILE)
+        print(f"Network profile {prof.name}: {prof.bandwidth_mbps:g} Mbit/s, "
+              f"fixed delay {prof.fixed_delay_ms:g} ms ({prof.source})")
+        if target_bitrate is None and prof.encoder_bitrate_kbps:
+            target_bitrate = f"{int(prof.encoder_bitrate_kbps)}k"
+        if fps is None and prof.fps:
+            fps = int(prof.fps)
+    fps = fps or 30
+    target_bitrate = target_bitrate or "5000k"
+    print(f"Encoder: {target_bitrate} at {fps} fps")
+    suffix = f"_{prof.name}" if prof else ""
+    output_pcap = Path(output_pcap) if output_pcap else Path(f"rtp_stream_{codec}_{game}{suffix}.pcap")
 
     if not img_dir.exists():
         print(f"Error: Image directory {img_dir} does not exist.")
@@ -480,14 +507,27 @@ def create_rtp_packets(codec=DEFAULT_CODEC,
     net = dict(server_ip=server_ip, user_ip=user_ip, server_port=server_port,
                user_port=user_port, server_cmd_port=server_cmd_port,
                user_cmd_port=user_cmd_port, server_mac=server_mac, user_mac=user_mac)
-    write_outputs(records, output_pcap, epoch0, net)
+    if prof:
+        stats = nt.apply_network(records, prof, seed=seed)
+        print("Network: frame delay mean {frame_delay_mean_ms:.2f} ms (target {t}), "
+              "std {frame_delay_std_ms:.2f} ms (target {ts}), p95 {frame_delay_p95_ms:.2f} ms; "
+              "distributed delay mean {mean_extra_delay_ms:.2f} ms, jitter "
+              "{effective_jitter_ms:.2f} ms; DL drops {dl_drops} ({dl_loss_pct:.2f}%), "
+              "UL drops {ul_drops}".format(t=prof.target_mean_delay_ms,
+                                          ts=prof.target_std_delay_ms, **stats))
+    else:
+        capture_point = "gamer"  # no network: capture time == send time
+    write_outputs(records, output_pcap, epoch0, net, capture_point)
 
+    rows = nt.stack_per_second(records, capture_point)
+    per_sec = nt.write_per_second_csv(rows, Path(output_pcap).with_suffix(".per_second.csv"))
     n_dl = sum(r["direction"] == "DL" for r in records)
-    dur = records[-1]["t"] - records[0]["t"] if records else 0
-    print(f"Done: {n_dl} DL + {len(records) - n_dl} UL packets over {dur:.2f}s "
-          f"({len(frames)} frames at {fps} fps)")
-    for w, dl_mbps, ul_kbps in throughput_summary(records):
-        print(f"  second {w:4d}: DL {dl_mbps:7.3f} Mbps | UL {ul_kbps:7.2f} kbps")
+    print(f"Done: {n_dl} DL + {len(records) - n_dl} UL packets "
+          f"({len(frames)} frames at {fps} fps); per-second stats in {per_sec}")
+    for r in rows:
+        print(f"  second {r['second']:4d}: DL {r['dl_mbps']:7.3f} Mbps | UL {r['ul_kbps']:7.2f} kbps"
+              f" | frames {r['dl_frames_done']:3d} | delay {r['dl_delay_mean_ms']:6.2f} ms"
+              f" | drops {r['dl_drops']}")
     return True
 
 
@@ -514,8 +554,15 @@ def main():
     p.add_argument("--keep-other", action="store_true",
                    help="Legacy IPI file: keep rows whose Class is not CG")
     p.add_argument("--max-payload-size", type=int, default=1200)
-    p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--bitrate", default="5000k", help="Encoder target bitrate")
+    p.add_argument("--fps", type=int, help="Frame rate (default: profile's, else 30)")
+    p.add_argument("--bitrate", help="Encoder target bitrate, e.g. 3000k "
+                                     "(default: profile's encoder_bitrate_kbps, else 5000k)")
+    p.add_argument("--profile", help="Network profile from network_profiles.yaml, "
+                                     "e.g. Kombat_4Mbit or 4Mbit (default: no network)")
+    p.add_argument("--profile-file", help="Alternative profiles YAML")
+    p.add_argument("--capture-point", choices=["gamer", "server"], default="gamer",
+                   help="Where the PCAP is captured (default: gamer, like the real traces)")
+    p.add_argument("--list-profiles", action="store_true", help="List profiles and exit")
     p.add_argument("--burst-fraction", type=float, default=0.5,
                    help="Max share of the frame interval a frame's packet burst may use")
     p.add_argument("--epoch", type=float, default=0.0,
@@ -525,6 +572,11 @@ def main():
     p.add_argument("--verbose", action="store_true")
     args = p.parse_args()
     VERBOSE = args.verbose
+    if args.list_profiles:
+        for name, pr in nt.load_profiles(args.profile_file or nt.PROFILES_FILE).items():
+            print(f"{name:16s} {pr.bandwidth_mbps:5g} Mbit/s  enc {pr.encoder_bitrate_kbps} kbps  "
+                  f"delay mean {pr.target_mean_delay_ms} ms  ({pr.source})")
+        sys.exit(0)
 
     if args.max_payload_size > MAX_PAYLOAD_SIZE_LIMIT:
         print(f"Warning: max payload {args.max_payload_size} > {MAX_PAYLOAD_SIZE_LIMIT}; using the limit.")
@@ -542,7 +594,8 @@ def main():
         fps=args.fps, target_bitrate=args.bitrate, game=args.game,
         sync_file=args.sync_file, include_commands=not args.no_commands,
         burst_fraction=args.burst_fraction, epoch0=args.epoch, seed=args.seed,
-        output_pcap=args.output)
+        output_pcap=args.output, profile=args.profile,
+        profile_file=args.profile_file, capture_point=args.capture_point)
     sys.exit(0 if ok else 1)
 
 
