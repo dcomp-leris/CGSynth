@@ -39,7 +39,7 @@ source rife_venv/bin/activate  # On Linux/Mac
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/frame_gen.git
+# from the root of this repository
 cd frame_gen
 
 # Basic installation (no AI methods)
