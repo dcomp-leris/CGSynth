@@ -177,7 +177,7 @@ def _split_annexb(data):
             nalus.append(nal)
     return nalus
 
-
+'''
 def encode_images_to_video(img_dir, codec=DEFAULT_CODEC, fps=30, target_bitrate="5M"):
     """
     Encode PNG frames into one stream and return (parameter_sets, frames),

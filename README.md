@@ -1,72 +1,57 @@
-# DEMO: CGSynth: Cloud Gaming Synthesizer
+# QoE Comparison from Real to Synthetic: Cloud Gaming Traffic Generation and QoE Modeling
 
-**Note:** This paper will be presented on 2025/09/25 in the Sigcomm'25 conference.
+**Note:** This work has been published in *ACM Transactions on Multimedia Computing, Communications, and Applications (TOMM)*. If you use this repository, please cite:
+
+    Alireza Shirmarz, Ariel Góes de Castro, Victor Hugo Schneider Lopes, Fábio Luciano Verdi, Simone Ferlin, 
+    Christian Esteve Rothenberg, and Marcelo Caggiani Luizelli. 2026. QoE Comparison from Real to Synthetic: 
+    Cloud Gaming Traffic Generation and QoE Modeling. ACM Trans. Multimedia Comput. Commun. Appl. 
+    Just Accepted (October 2026). https://doi.org/10.1145/3860633
+
 
 <!--[![Conference](https://img.shields.io/badge/submitted-Netsoft2025-blue)](https://netsoft2025.ieee-netsoft.org/)-->
-[![Conference](https://img.shields.io/badge/accepted-Sigcomm'25-blue)](https://conferences.sigcomm.org/sigcomm/2025/accepted-posters-demos/)
-[![CGReplay](https://img.shields.io/badge/CGReplay-Repository-green)](https://github.com/dcomp-leris/CGReplay.git)
-[![Paper](https://img.shields.io/badge/Paper-Zenodo-red)](https://zenodo.org/records/16968173)
-[![Demonstration](https://img.shields.io/badge/Sigcomm2025-Demonstration-blue)](https://conferences.sigcomm.org/sigcomm/2025/papers-posters-demos-info/)
-[![ACM](https://img.shields.io/badge/Paper-ACM-red)](
-https://dl.acm.org/doi/10.1145/3744969.3748445)
+[![CGReplay](https://img.shields.io/badge/CGReplay-Repository-red)](https://github.com/dcomp-leris/CGReplay.git)
+[![CGSynth](https://img.shields.io/badge/CGSynth-Repository-blue)](https://github.com/dcomp-leris/CGSynth)
+[![FlowSync](https://img.shields.io/badge/FlowSync-Repository-green)](https://github.com/arielgoes/FlowSync)
+[![ACM](https://img.shields.io/badge/Paper-ACM-orange)](https://dl.acm.org/doi/10.1145/3860633)
+
 
 *For more details, please refer to the Wiki page of this repository.*
 
+## Table of Contents
+- [Installation](#installation)
+  - [Requirements at a Glance](#requirements-at-a-glance)
+  - [Submodules](#submodules)
+  - [Python Environment Setup](#python-environment-setup)
+  - [libzbar (QR/barcode support)](#libzbar-qrbarcode-support)
+  - [GStreamer H.264 encoder plugins (x264enc)](#gstreamer-h264-encoder-plugins-x264enc)
+  - [OpenCV with GStreamer Support](#opencv-with-gstreamer-support)
+  - [Installing FFmpeg with VMAF Support](#installing-ffmpeg-with-vmaf-support)
+  - [Quality Metrics Tools Setup](#quality-metrics-tools-setup)
+- [Quickstart: End-to-End Workflow](#quickstart-end-to-end-workflow)
+- [Architecture](#architecture)
+  - [RTP Video Tools](#1-rtp-video-tools)
+  - [Frame Extraction and Video Creation](#2-frame-extraction-and-video-creation)
+  - [Frame Generation and Degradation Toolkit](#3-frame-generation-and-degradation-toolkit)
+  - [Quality Metrics Tools](#4-quality-metrics-tools)
+- [Related Projects](#related-projects)
+- [Notes](#notes)
+- [Troubleshooting](#troubleshooting)
+  - [OpenCV + NumPy (cv2 import errors)](#troubleshooting-opencv--numpy-cv2-import-errors)
+- [Reproducing Video Quality Analysis Results](#reproducing-video-quality-analysis-results)
+- [Practical Usage: ffmpeg with VMAF](#practical-usage-ffmpeg-with-vmaf)
 
-Cloud gaming's unique network traffic is challenging to reproduce for research. This demo introduces Cloud Gaming Synthesizer (CGSynth), a platform that generates realistic, configurable synthetic cloud gaming (CG) traffic. CGSynth captures real CG patterns and allows their synthetic reproduction with user-defined flow/packet parameters and deterministic protocol headers. It employs a GRU for accurate, order-preserving timestamp generation and AI-based video interpolation for realistic payloads. Crucially, CGSynth integrates a QoE evaluation module using objective (e.g., SSIM) and subjective metrics (e.g., MOS) to validate synthetic traffic's video quality and responsiveness against real streams.
+## Installation
 
+### Requirements at a Glance
 
-<img width="1210" height="714" alt="image" src="https://github.com/user-attachments/assets/ddfacb9e-21da-4580-bfc7-fdb38a553b66" />
-
-## Quickstart: End-to-End Workflow
-
-Follow these steps to go from PNG frames to PCAP, back to an MP4, extract frames, optionally interpolate (RIFE), and re-create a video.
-
-1) Generate an RTP PCAP from PNG frames
-
-```bash
-# From repository root
-python tools/rtp_video_packetizer.py --game [Forza Fortnite Kombat]
-# Configure input frame directory, codec, IPs/ports, and output PCAP inside the config.yaml
-
-```
-
-2) Extract a playable MP4 from the RTP PCAP
-
-```bash
-python tools/rtp_pcap_to_video_extractor.py --input output_pcap.pcap --output output_video.mp4 --codec h264
-```
-
-3) Extract frames from the MP4
-
-```bash
-python tools/rtp_frame_extractor.py --video output_video.mp4 --out-dir output_frames/Example --fps 30
-```
-
-4) (Optional) Interpolate frames (RIFE or simple blending)
-
-```bash
-# See detailed options below and in frame_gen/interpolation/README.md
-python frame_gen/interpolation/interpolate_frames.py \
-  --method rife \
-  --game Example \
-  --resolution 1600x900 \
-  --exp 1 \
-  --generate-video yes \
-  --fps 30
-```
-
-5) Create a video from any folder of frames
-
-```bash
-python tools/create_video_from_frames.py --frames-dir output_frames/Example --output output_videos/Example.mp4 --fps 30
-```
-
-## Setup
+| Component                 | Python Version                 | Notes                                           |
+|--------------------------|---------------------------------|-------------------------------------------------|
+| Frame generation & tools | 3.8                             | Uses deadsnakes PPA                             |
+| Player / CGReplay        | 3.10 (venv, system-site-packages) | OpenCV + GStreamer + GI (PyGObject via apt)    |
+| Quality metrics tools    | 3.12.2                          | See Quality Metrics Tools Setup                 |
 
 ### Submodules
 This project uses Git submodules. To properly initialize them, run:
-
 ```bash
 git submodule update --init
 ```
@@ -91,10 +76,63 @@ sudo apt update
 sudo apt install python3.8 python3.8-venv python3.8-dev
 ```
 
+#### For CGReplay Player/Server (GI + GStreamer, Python >= 3.10)
+On Ubuntu 22.04, the `gi` module (PyGObject) comes from system packages, not from pip. If these libraries are missing, you may see errors like `ModuleNotFoundError: No module named 'gi'` or build failures mentioning `girepository-2.0`.
+
+1. Install the required system GI / PyGObject packages:
+
+```bash
+sudo apt update
+sudo apt install -y \
+    python3-gi python3-gi-cairo \
+    gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 \
+    libcairo2-dev libgirepository1.0-dev \
+    gobject-introspection
+```
+
+2. Create a virtual environment for CGSynth using at least Python 3.10 and enable access to system packages (so `gi` is visible inside the venv):
+
+```bash
+python3.10 -m venv --system-site-packages ~/venvs/cgsynth
+source ~/venvs/cgsynth/bin/activate
+```
+
+3. Install the Python dependencies for CGSynth in that venv:
+
+```bash
+pip install -r requirements_cgsynth.txt
+```
+
+4. Verify that `gi` and OpenCV can be imported from the venv:
+
+```bash
+python -c 'import gi, cv2; print("GI and OpenCV OK")'
+```
+
+> Note: In bash, `!` inside double quotes triggers history expansion. Prefer single quotes as above, or escape `!` if you use double quotes.
+
 #### For Quality Metrics Tools
 The quality metrics tools require Python 3.12.2. See the Quality Metrics Tools section for setup instructions.
 
+#### GStreamer H.264 encoder plugins (x264enc)
+To enable H.264 encoding for GStreamer pipelines used by the CGReplay server/player (e.g., avoid `gst_parse_error: no element "x264enc"`), install the encoder plugins:
+```bash
+sudo apt update
+sudo apt install gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad gstreamer1.0-libav
+```
+
+#### libzbar (QR/barcode support)
+To enable QR/barcode reading via OpenCV/pyzbar, install the `libzbar` system libraries (Ubuntu/Debian):
+```bash
+sudo apt update
+sudo apt install libzbar0 libzbar-dev
+```
+
 #### OpenCV with GStreamer Support
+
+<details>
+  <summary><strong>Show detailed OpenCV build instructions</strong></summary>
+
 The CGReplay player component requires OpenCV built with GStreamer support to properly handle video streams. Pre-built packages from pip typically lack this support, so you'll need to build OpenCV from source:
 
 1. First, install the necessary dependencies:
@@ -142,7 +180,141 @@ python -c "import cv2; print(cv2.getBuildInformation())" | grep -i gstreamer
 ```
    You should see `GStreamer: YES` in the output.
 
-## Project Components
+</details>
+
+### Installing FFmpeg with VMAF Support
+
+<details>
+  <summary><strong>Show detailed VMAF + FFmpeg build steps</strong></summary>
+
+VMAF (Video Multi-Method Assessment Fusion) is a perceptual video quality metric developed by Netflix. To use VMAF-based quality metrics in this project, you need to build and install both libvmaf and ffmpeg with VMAF support. This section provides step-by-step instructions for Ubuntu 22.04/24.04 (adapt as needed for your system).
+
+#### 1. Install Build Dependencies
+
+```bash
+sudo apt update
+sudo apt install -y git build-essential pkg-config libtool \
+    libssl-dev yasm cmake python3-venv meson ninja-build nasm \
+    libass-dev libfreetype6-dev libtheora-dev libvorbis-dev \
+    libx264-dev libx265-dev libnuma-dev
+```
+
+#### 2. Clone and Build libvmaf
+
+```bash
+git clone https://github.com/Netflix/vmaf.git
+cd vmaf
+make
+sudo make install
+sudo ldconfig
+cd ..
+```
+
+#### 3. Clone and Build ffmpeg with VMAF Support
+
+```bash
+git clone https://git.ffmpeg.org/ffmpeg.git ffmpeg
+cd ffmpeg
+./configure --enable-gpl --enable-libx264 --enable-libx265 --enable-libvmaf
+make -j$(nproc)
+sudo make install
+cd ..
+```
+
+#### 4. Verify VMAF Support in ffmpeg
+
+You can verify that ffmpeg was built with VMAF support by running:
+
+```bash
+ffmpeg -filters | grep vmaf
+```
+
+You should see output similar to:
+
+```
+.. libvmaf           VV->V      Calculate the VMAF between two video streams.
+.. vmafmotion        V->V       Calculate the VMAF Motion score.
+```
+
+#### 5. Example Usage
+
+To compute the VMAF score between two videos:
+
+```bash
+ffmpeg -i reference.mp4 -i distorted.mp4 -lavfi "[0:v][1:v]libvmaf" -f null -
+```
+
+This will print VMAF scores to the console.
+
+**Tip:** For more advanced usage and options, refer to the official [FFmpeg VMAF documentation](https://ffmpeg.org/ffmpeg-filters.html#libvmaf).
+
+</details>
+
+### Quality Metrics Tools Setup
+
+1. Create a Python virtual environment:
+```bash
+python3.12.2 -m venv /home/user/venv/cgreplay_metrics
+source /home/user/venv/cgreplay_metrics/bin/activate
+```
+
+2. Install dependencies:
+```bash
+pip install -r frame_gen/tools/requirements_tools.txt
+```
+
+## Quickstart: End-to-End Workflow
+
+Follow these steps to go from PNG frames to PCAP, back to an MP4, extract frames, optionally interpolate (RIFE), and re-create a video.
+
+> Note: For live experiments that generate PCAP traces from the network (rather than offline packetization), install `tshark` and run it with `sudo` to capture the traffic.
+
+1) Generate an RTP PCAP from PNG frames
+
+```bash
+# From repository root
+python tools/rtp_video_packetizer.py --game [Forza Fortnite Kombat]
+# Configure input frame directory, codec, IPs/ports, and output PCAP inside the config.yaml
+
+```
+
+2) Extract a playable MP4 from the RTP PCAP
+
+```bash
+python tools/rtp_pcap_to_video_extractor.py --input output_pcap.pcap --output output_video.mp4 --codec h264
+```
+
+3) Extract frames from the MP4
+
+```bash
+python tools/rtp_frame_extractor.py --video output_video.mp4 --out-dir output_frames/Example --fps 30
+```
+
+4) (Optional) Interpolate frames (RIFE or simple blending)
+
+```bash
+# See detailed options below and in frame_gen/interpolation/README.md
+python frame_gen/interpolation/interpolate_frames.py \
+  --method rife \
+  --game Example \
+  --resolution 1600x900 \
+  --exp 1 \
+  --generate-video yes \
+  --fps 30
+```
+
+5) Create a video from any folder of frames
+
+```bash
+python tools/create_video_from_frames.py --frames-dir output_frames/Example --output output_videos/Example.mp4 --fps 30
+```
+
+
+Cloud gaming's unique network traffic is challenging to reproduce for research. This demo introduces Cloud Gaming Synthesizer (CGSynth), a platform that generates realistic, configurable synthetic cloud gaming (CG) traffic. CGSynth captures real CG patterns and allows their synthetic reproduction with user-defined flow/packet parameters and deterministic protocol headers. It employs a GRU for accurate, order-preserving timestamp generation and AI-based video interpolation for realistic payloads. Crucially, CGSynth integrates a QoE evaluation module using objective (e.g., SSIM) and subjective metrics (e.g., MOS) to validate synthetic traffic's video quality and responsiveness against real streams. The timing side of the synthetic traffic (GRU-based inter-packet interval generation) is developed in the companion repository [FlowSync](https://github.com/arielgoes/FlowSync);.
+
+<img width="772" height="430" alt="cgsynth_pipeline" src="https://github.com/user-attachments/assets/f9066fa4-e171-4d54-a1e7-a6d0bfa3461e" />
+
+## Architecture
 
 ### 1. RTP Video Tools
 
@@ -158,6 +330,7 @@ A pair of Python scripts for working with video streams over RTP networks. These
 - Python 3.6+
 - Scapy (`pip install scapy`)
 - FFmpeg (must be installed and available in your PATH)
+- `tshark` (Wireshark CLI) for capturing live RTP traffic to PCAP when running experiments (typically requires `sudo`)
 
 Additional Python dependencies:
 ```bash
@@ -313,7 +486,44 @@ pip install -r frame_gen/tools/requirements_tools.txt
    - Includes functions for reading, writing, resizing, and frame rate modification
    - Can be imported as a Python module
 
+5. **Per-frame VMAF Scatterplot** (`tools/vmaf_scatter.py`)
+   - Computes per-frame VMAF between reference server frames and received frames for multiple experiments.
+   - Reference frames are read from `CGReplay/server/<Game>/`.
+   - Distorted/received frames are read from `acm_tomm_experiments/reference_vs_real/<Game>/<BitrateLabel>/received_frames/`.
+   - Plots a scatterplot of VMAF vs. frame index for each experiment, with a light connecting line to make trends easier to see.
+   - Skips missing frames (frames present in the reference but not in `received_frames`).
+   - Saves the resulting plot into `acm_tomm_experiments/graphs/` and also shows it interactively.
+   - Example usage:
+
+     ```bash
+     cd ~/git/CGSynth
+
+     python3 tools/vmaf_scatter.py \
+       --game Fortnite \
+       --bitrates \
+         2Mbit_Fortnite \
+         4Mbit_Fortnite \
+         6Mbit_Fortnite \
+         8Mbit_Fortnite \
+         10Mbit_Fortnite \
+       --labels \
+         "BW: 2Mbps" \
+         "BW: 4Mbps" \
+         "BW: 6Mbps" \
+         "BW: 8Mbps" \
+         "BW: 10Mbps" \
+       --total-frames 120
+     ```
+
 For detailed usage instructions of each quality metrics tool, please refer to the README.md in the `frame_gen/tools` directory.
+
+## Related Projects
+
+This work builds on and complements the following projects:
+
+- **[CGSynth](https://github.com/dcomp-leris/CGSynth)** (ACM SIGCOMM2025): the demo version of CGSynth, presented at SIGCOMM'25. It introduced the platform and its QoE evaluation module, and is the earlier, shorter version of the work in this repository.
+- **[CGReplay](https://github.com/dcomp-leris/CGReplay)** (IEEE Netsoft 2025): captures and replays player commands and video frames in a synchronized action-reaction loop. In this repository, CGReplay is the player/server used for the live experiments, and its reference and received frames are the real-stream baseline for the QoE comparison.
+- **[FlowSync](https://github.com/arielgoes/FlowSync)**: provides the GRU-based, order-preserving inter-packet interval (IPI) generation used for the timing of the synthetic traffic. This repository handles the video payload and QoE evaluation.
 
 ## Notes
 
@@ -321,6 +531,9 @@ For detailed usage instructions of each quality metrics tool, please refer to th
 - Some tools (like LPIPS) require CUDA-capable GPU for optimal performance
 - Make sure your input videos/frames have matching dimensions when comparing them
 - The tools are designed to work with common video formats (MP4) and image formats (PNG)
+- For Mininet-based client/server experiments (e.g., `tools/topology_experiment.py`), ensure `xterm` is installed so the server and player terminals can open correctly
+ - When enabling automatic PCAP capture for Mininet experiments via `CGReplay/config/config.yaml` (`capturing_options.enable_pcap: True`), set `gamer.pcap_file` to the **final PCAP location under `CGReplay/player/`** (e.g., `./logs/my.pcap`). Internally, Mininet captures into `/tmp/<filename>.pcap` due to permission constraints and the experiment script automatically copies that `/tmp` file into the configured `gamer.pcap_file` path after the experiment finishes.
+ - Always run `tools/topology_experiment.py` from the `CGReplay/` directory (e.g., `cd CGSynth/CGReplay && sudo python3 ../tools/topology_experiment.py`). Running it from another working directory can cause the `player/` and `server/` folders and relative paths (like `../config/config.yaml`) to be resolved in the wrong place.
 
 ## Troubleshooting
 
@@ -334,68 +547,50 @@ For detailed usage instructions of each quality metrics tool, please refer to th
   - The game folder must contain frames in sequential order
    - Both `player/` and `server/` directories must have a `logs` folder created in them for proper operation
 
-## Installing FFmpeg with VMAF Support
+### Troubleshooting OpenCV + NumPy (cv2 import errors)
 
-VMAF (Video Multi-Method Assessment Fusion) is a perceptual video quality metric developed by Netflix. To use VMAF-based quality metrics in this project, you need to build and install both libvmaf and ffmpeg with VMAF support. This section provides step-by-step instructions for Ubuntu 22.04/24.04 (adapt as needed for your system).
+**Typical symptoms**
 
-### 1. Install Build Dependencies
+- `ImportError: numpy.core.multiarray failed to import`
+- `_ARRAY_API not found` when doing `import cv2`
+- `cv2` imports fine in system Python but fails inside the venv.
 
-```bash
-sudo apt update
-sudo apt install -y git build-essential pkg-config libtool \
-    libssl-dev yasm cmake python3-venv meson ninja-build nasm \
-    libass-dev libfreetype6-dev libtheora-dev libvorbis-dev \
-    libx264-dev libx265-dev libnuma-dev
-```
+**Root causes**
 
-### 2. Clone and Build libvmaf
+1. **OpenCV built against NumPy 1.x, but the venv has NumPy 2.x**
+   - OpenCV's Python bindings are compiled against NumPy's C API.
+   - NumPy 2.x changes the C ABI; OpenCV built with NumPy 1.x cannot load against NumPy 2.x.
 
-```bash
-git clone https://github.com/Netflix/vmaf.git
-cd vmaf
-make
-sudo make install
-sudo ldconfig
-cd ..
-```
+2. **OpenCV built against system Python instead of the venv**
+   - If the environment is created with tools like `uv` or misconfigured, CMake may detect `/usr/bin/python3.x` instead of the venv interpreter.
+   - The resulting `cv2*.so` may be placed in `~/opencv_build/build/lib/python3/...` instead of `venv/lib/python3.x/site-packages/`, so the venv cannot find it.
 
-### 3. Clone and Build ffmpeg with VMAF Support
+**Recommended fix**
+
+1. **Create the venv with `python -m venv`**:
 
 ```bash
-git clone https://git.ffmpeg.org/ffmpeg.git ffmpeg
-cd ffmpeg
-./configure --enable-gpl --enable-libx264 --enable-libx265 --enable-libvmaf
-make -j$(nproc)
-sudo make install
-cd ..
+python3 -m venv ~/venvs/cgsynth
+source ~/venvs/cgsynth/bin/activate
 ```
 
-### 4. Verify VMAF Support in ffmpeg
-
-You can verify that ffmpeg was built with VMAF support by running:
+2. **Install a NumPy 1.x version in that venv before building OpenCV**:
 
 ```bash
-ffmpeg -filters | grep vmaf
+pip install "numpy<2"
 ```
 
-You should see output similar to:
+3. **Configure OpenCV with the venv Python in CMake** and verify that variables such as:
 
-```
-.. libvmaf           VV->V      Calculate the VMAF between two video streams.
-.. vmafmotion        V->V       Calculate the VMAF Motion score.
-```
+- `PYTHON_EXECUTABLE` point to `.../venvs/cgsynth/bin/python`
+- `PYTHON3_PACKAGES_PATH` points to `.../venvs/cgsynth/lib/python3.10/site-packages/`
 
-### 5. Example Usage
+4. **Ensure `cv2` ends up inside the venv**:
 
-To compute the VMAF score between two videos:
+- After `make install`, check for `cv2*.so` under the venv's `site-packages/`.
+- If it was installed into `~/opencv_build/build/lib/python3/...`, copy it manually into the venv `site-packages/`.
 
-```bash
-ffmpeg -i reference.mp4 -i distorted.mp4 -lavfi "[0:v][1:v]libvmaf" -f null -
-```
-
-This will print VMAF scores to the console.
-
-**Tip:** For more advanced usage and options, refer to the official [FFmpeg VMAF documentation](https://ffmpeg.org/ffmpeg-filters.html#libvmaf).
+Once these conditions are met, running `python -c "import cv2; print(cv2.__version__)"` inside the venv should succeed.
 
 ## Reproducing Video Quality Analysis Results
 
@@ -573,3 +768,8 @@ Make sure to run this command in the correct directory containing your PNG frame
   - [FFmpeg libvmaf filter documentation](https://ffmpeg.org/ffmpeg-filters.html#libvmaf)
   - [Netflix VMAF GitHub](https://github.com/Netflix/vmaf)
   - The OpenCV in your Python environment must have GStreamer support (see OpenCV with GStreamer Support section)
+
+
+ ### Contact
+ 
+ **Email:** ashirmarz@ufscar.br
