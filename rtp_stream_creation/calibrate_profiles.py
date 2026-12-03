@@ -9,9 +9,8 @@ For each <game>/<bw>Mbit_<game> folder it reads:
   config.yaml                   -> fps
 and adds one generic profile per bandwidth (average of the games).
 
-The real runs live on main under acm_tomm_experiments/reference_vs_real, e.g.:
-    git worktree add ../cgs-main main
-    python3 calibrate_profiles.py --tomm-dir ../cgs-main/acm_tomm_experiments/reference_vs_real
+Default input: ../acm_tomm_experiments/reference_vs_real (main-branch layout):
+    python3 calibrate_profiles.py
 """
 
 from pathlib import Path
@@ -54,7 +53,9 @@ def run_stats(run_dir):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--tomm-dir", required=True, help="Path to acm_tomm_experiments/reference_vs_real")
+    p.add_argument("--tomm-dir", default=str(Path(__file__).resolve().parent.parent
+                                             / "acm_tomm_experiments" / "reference_vs_real"),
+                   help="Path to acm_tomm_experiments/reference_vs_real")
     p.add_argument("--out", default=str(Path(__file__).resolve().parent / "network_profiles.yaml"))
     args = p.parse_args()
 

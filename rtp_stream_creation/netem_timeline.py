@@ -261,3 +261,19 @@ def write_per_second_csv(rows, path):
         for r in rows:
             w.writerow({k: (f"{v:.6f}" if isinstance(v, float) else v) for k, v in r.items()})
     return path
+
+
+def simulate_ul(ul_records, profile, stats, seed=1):
+    """
+    Apply the profile to UL records that were scheduled after the DL network
+    (commands depend on DL arrivals). Uses the DL-calibrated distributed delay
+    and jitter from apply_network()'s stats; separate queue and jitter process.
+    """
+    ul = sorted(ul_records, key=lambda r: r["t"])
+    ms = 1e-3
+    qlim = profile.queue_limit_ms * ms if profile.queue_limit_ms is not None else None
+    _simulate_direction(ul, profile.ul_rate(), profile.fixed_delay_ms * ms,
+                        stats["effective_distributed_delay_ms"] * ms,
+                        stats["effective_jitter_ms"] * ms,
+                        max(profile.jitter_tau_ms, 1e-3) * ms, qlim, random.Random(seed + 1))
+    return sum(r["dropped"] for r in ul)
